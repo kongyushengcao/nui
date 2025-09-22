@@ -1,3 +1,5 @@
 python 3.11
 oss2
 alibabacloud-oss-v2
+tos
+dotenv
