@@ -96,17 +96,17 @@ if __name__ == "__main__":
         local_upload_text_file = "蛇姐_1.mp4"
         local_download_text_file = "local_download_test.mp4"
 
-        # 2. 上传文本文件
+        # # 2. 上传文本文件
         if upload_file_to_tos(client, test_bucket_name, text_object_key, local_upload_text_file):
             print("文本文件上传示例成功完成。")
         else:
             print("文本文件上传示例失败。")
 
 
-        print("\n--- 开始文本文件下载示例 ---")
+        # print("\n--- 开始文本文件下载示例 ---")
         # 4. 下载文本文件
-        if download_file_from_tos(client, test_bucket_name, text_object_key, local_download_text_file):
-            print("文本文件下载示例成功完成。")
+        # if download_file_from_tos(client, test_bucket_name, text_object_key, local_download_text_file):
+        #     print("文本文件下载示例成功完成。")
 
 
     except TosClientError as e:

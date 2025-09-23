@@ -3,3 +3,6 @@ oss2
 alibabacloud-oss-v2
 tos
 dotenv
+manifold3d
+scipy
+networkx
