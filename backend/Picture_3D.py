@@ -1,0 +1,150 @@
+from fastapi import FastAPI, HTTPException, Query,APIRouter
+from fastapi.responses import JSONResponse
+from openai import OpenAI
+import base64
+import os
+import mimetypes
+from dotenv import load_dotenv
+from pydantic import BaseModel  # 用于定义请求体结构（可选，提升接口规范性）
+
+# ---------------------- 初始化配置 ----------------------
+# 加载.env环境变量（API密钥等）
+load_dotenv()
+# 创建FastAPI应用实例（可添加文档标题、版本等信息）
+router_image_to_text = APIRouter(
+    prefix="/api",  # 路由前缀（可选，所有接口路径会加上/api）
+    tags=["图片转文字"],  # 文档中分组标签（便于区分）
+)
+
+# ---------------------- 核心工具函数（复用原有逻辑） ----------------------
+def image_to_data_uri(picture_path: str) -> str:
+    """本地图片转Data URI（复用原有逻辑，增加路径合法性校验）"""
+    # 1. 检查路径是否为有效文件
+    if not os.path.isfile(picture_path):
+        raise FileNotFoundError(f"图片路径无效或不是文件：{picture_path}")
+    # 2. 识别MIME类型
+    mime_type, _ = mimetypes.guess_type(picture_path, strict=False)
+    if not mime_type or not mime_type.startswith("image/"):
+        raise ValueError(f"不支持的图片格式，识别到MIME类型：{mime_type}（仅支持JPG/PNG/GIF等）")
+    # 3. 读取并编码为Base64
+    with open(picture_path, "rb") as f:
+        base64_str = base64.b64encode(f.read()).decode("utf-8")
+    # 4. 拼接Data URI
+    return f"data:{mime_type};base64,{base64_str}"
+
+def init_glm_client() -> OpenAI:
+    """初始化GLM-4.5V客户端（复用原有逻辑）"""
+    api_key = os.getenv("GLM_API_KEY")
+    base_url = os.getenv("GLM_BASE_URL", "https://api.ppinfra.com/openai")
+    if not api_key:
+        raise ValueError("环境变量中未找到GLM_API_KEY，请检查.env文件")
+    return OpenAI(base_url=base_url, api_key=api_key)
+
+def call_glm_multimodal(
+    client: OpenAI,
+    image_data: str,
+    user_prompt: str,
+    model: str = "zai-org/glm-4.5v",
+    max_tokens: int = 1500
+) -> str:
+    """调用GLM模型获取图片分析结果（改为返回完整字符串，而非直接打印）"""
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": user_prompt},
+                {"type": "image_url", "image_url": {"url": image_data}}
+            ]
+        }
+    ]
+    try:
+        # 关闭流式（FastAPI接口更适合返回完整结果，若需流式可后续扩展）
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            stream=False,
+            max_tokens=max_tokens
+        )
+        # 提取完整响应内容
+        full_content = response.choices[0].message.content
+        if not full_content:
+            raise ValueError("模型返回空响应")
+        return full_content
+    except Exception as e:
+        raise Exception(f"GLM模型调用失败：{str(e)}") from e
+
+# ---------------------- 定义请求体结构（可选，提升接口规范性） ----------------------
+class ImageAnalysisRequest(BaseModel):
+    """图片分析接口的请求体结构"""
+    picture_name: str = Query(..., description="图片文件名（需放在 backend/picture 文件夹下）")
+    user_prompt: str | None = Query(
+        default="请详细描述这张图片的主要内容，包括人物、物体、颜色等细节，说明出每个部分对应的简单几何模型，便于后续3D模型生成。模型使用简单几何物体（trimesh库），描述无需过多，避免复杂内容。",
+        description="自定义分析指令（默认指令已适配trimesh 3D生成需求）"
+    )
+    max_tokens: int = Query(default=1500, ge=500, le=3000, description="模型最大生成tokens数（500-3000）")
+
+# ---------------------- FastAPI 接口定义 ----------------------
+@router_image_to_text.post(
+    "/api/image-analysis",
+    summary="图片分析接口（调用GLM-4.5V）",
+    response_description="图片的文字描述（用于3D模型生成）"
+)
+async def image_analysis(request: ImageAnalysisRequest):
+    """
+    调用GLM-4.5V多模态模型分析图片，返回适配trimesh库的3D生成描述：
+    - 输入：图片文件名（需放在 backend/picture 文件夹下）、可选自定义指令
+    - 输出：图片文字描述、请求参数、状态
+    """
+    try:
+        # 1. 拼接图片路径（固定图片文件夹为 backend/picture，可根据你的项目结构修改）
+        PICTURE_DIR = os.path.join(os.path.dirname(__file__), "picture")  # 绝对路径，避免相对路径混乱
+        # 确保picture文件夹存在（不存在则创建）
+        if not os.path.exists(PICTURE_DIR):
+            os.makedirs(PICTURE_DIR)
+        picture_path = os.path.join(PICTURE_DIR, request.picture_name)
+
+        # 2. 图片转Data URI
+        image_data_uri = image_to_data_uri(picture_path)
+
+        # 3. 初始化GLM客户端并调用模型
+        glm_client = init_glm_client()
+        analysis_result = call_glm_multimodal(
+            client=glm_client,
+            image_data=image_data_uri,
+            user_prompt=request.user_prompt,
+            max_tokens=request.max_tokens
+        )
+
+        # 4. 返回成功响应（可携带额外信息，方便后续扩展）
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "success",
+                "request_params": {
+                    "picture_name": request.picture_name,
+                    "picture_path": picture_path,
+                    "max_tokens": request.max_tokens
+                },
+                "image_analysis_result": analysis_result,  # 核心：图片分析结果（给3D生成用）
+                "tip": "可将 image_analysis_result 传入3D生成接口，用于生成trimesh模型"
+            }
+        )
+
+    # 5. 异常处理（FastAPI标准HTTP异常返回）
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=f"图片未找到：{str(e)}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"参数/格式错误：{str(e)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"服务器内部错误：{str(e)}")
+
+# ---------------------- 本地运行入口（可选，方便调试） ----------------------
+if __name__ == "__main__":
+    import uvicorn
+    # 启动Uvicorn服务器
+    uvicorn.run(
+        app="Picture_3D:app",
+        host="127.0.0.1",
+        port=2334,
+        reload=True  # 开发环境启用自动重载，生产环境关闭
+    )

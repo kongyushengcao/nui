@@ -1,0 +1,321 @@
+import os
+import uuid
+import tempfile
+import shutil
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, status, BackgroundTasks,APIRouter
+from pydantic import BaseModel, Field
+from openai import AsyncOpenAI
+import trimesh
+import numpy as np
+from dotenv import load_dotenv
+load_dotenv()
+
+# --- 配置 ---
+OPENAI_API_KEY = os.getenv("GLM_API_KEY")
+
+MODELS_DIR = Path("../front/public")
+MODELS_DIR.mkdir(exist_ok=True)
+
+router_text_to_3d = APIRouter(
+    prefix="/api",  # 路由前缀（可选，所有接口路径会加上/api）
+    tags=["图片转文字"],  # 文档中分组标签（便于区分）
+)
+
+class TextTo3DCodeRequest(BaseModel):
+    text_description: str = Field(..., example="一个红色的球体，上面有一个蓝色的立方体")
+    model_format: str = Field("glb", example="glb", description="生成的 3D 模型格式 (obj, stl, glb)")
+
+class GenerationResponse(BaseModel):
+    job_id: str
+    status: str
+    message: str
+    model_url: Optional[str] = None
+    model_filename:Optional[str] = None
+    generated_code: Optional[str] = None
+
+# --- LLM 交互函数 (修改为接受 previous_error 参数) ---
+async def _get_llm_generated_code(description: str, previous_error: Optional[str] = None) -> str:
+    """
+    调用 LLM 生成用于创建 3D 模型的 Python 代码。
+    如果提供了 previous_error，则将其作为上下文传递给 LLM，引导其修正。
+    """
+    system_prompt = f"""
+    你是一个高级的 3D 模型代码生成器。你的任务是根据用户的文本描述，生成一段 Python 代码来创建 3D 模型，注意是使用trimesh库，也就是将用户的文本描述换为几何形状的拼凑，能更好的顺利进行。
+    请使用 `trimesh` 库。当用户输入物体形状时(一匹马)，一定要有着完整的身体(头、身体、四肢、尾巴等部分)。
+    
+    你需要定义一个名为 `create_model_mesh()` 的函数，该函数不接受任何参数，并返回一个 `trimesh.Trimesh` 对象。
+    
+    你生成的代码 **不应该** 包含 `import` 语句。
+    
+    **重要规则:**
+    - 对于布尔运算，所有模型都必须是“水密”的体积。
+    - 当使用 `trimesh.Trimesh(vertices=..., faces=...)` 手动创建模型时，**必须立即调用 `.fix_normals()`** 来修复它。
+    
+    **可用函数参考 (经过核查的正确列表):**
+    - **标准形状:** `trimesh.creation.box()`, `trimesh.creation.icosphere()`, `trimesh.creation.cylinder()`, `trimesh.creation.cone()`
+    - **自定义形状:** `trimesh.Trimesh(vertices=..., faces=...)`
+    - **修复模型:** `mesh.fix_normals()`
+    - **布尔运算:** `trimesh.boolean.union([...])`
+    - **变换 (非常重要):**
+      - **平移:** `mesh.apply_translation([...])`
+      - **旋转和复杂变换:** 使用 `mesh.apply_transform(matrix)`。
+      - **创建旋转矩阵:** `trimesh.transformations.rotation_matrix(angle, vector, point)`。
+        - `angle` 是以弧度为单位的角度 (使用 `np.deg2rad(degrees)` 转换)。
+        - `vector` 是旋转轴, 例如 `[1, 0, 0]` (X轴)。
+        - `point` 是旋转中心, 通常是 `[0, 0, 0]`。
+    
+    **示例 1: 简单组合**
+    用户输入: "一个红色的球体，上面有一个蓝色的立方体"
+    你的输出:
+    ```python
+    def create_model_mesh():
+        sphere = trimesh.creation.icosphere(radius=1.0)
+        sphere.visual.face_colors = [255, 0, 0, 255]
+        box = trimesh.creation.box(extents=[0.8, 0.8, 0.8])
+        box.apply_translation([0, 0, 1.2])
+        box.visual.face_colors = [0, 0, 255, 255]
+        return trimesh.boolean.union([sphere, box])
+    ```
+
+    **示例 2: 旋转操作**
+    用户输入: "一根躺倒的绿色圆柱体"
+    你的输出:
+    ```python
+    def create_model_mesh():
+        # 1. 创建一个默认竖直的圆柱体
+        cylinder = trimesh.creation.cylinder(radius=0.5, height=3.0)
+        
+        # 2. 创建一个旋转矩阵，使其围绕 Y 轴旋转 90 度
+        angle_rad = np.deg2rad(90)
+        rotation_axis = [0, 1, 0] # Y 轴
+        rotation_matrix = trimesh.transformations.rotation_matrix(angle_rad, rotation_axis)
+        
+        # 3. 将旋转应用到圆柱体上
+        cylinder.apply_transform(rotation_matrix)
+        
+        cylinder.visual.face_colors = [0, 255, 0, 255]
+        return cylinder
+    ```
+    
+    请根据以下用户描述生成代码：
+    """
+
+    user_message = description
+    
+    # 如果有之前的错误，将其添加到用户消息中，引导 LLM 修正
+    if previous_error:
+        user_message += (
+            f"\n\n--- Previous attempt failed with error ---\n"
+            f"Error: {previous_error}\n"
+            f"Please generate corrected code based on the original description and this error."
+        )
+
+    try:
+        client = AsyncOpenAI(
+            base_url="https://api.ppinfra.com/openai",
+            api_key=OPENAI_API_KEY,
+        )
+
+        model = "zai-org/glm-4.5v"
+        stream = True
+        max_tokens = 5000
+
+        chat_completion_res = await client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message}
+            ],
+            stream=stream,
+            max_tokens=max_tokens,
+        )
+
+        llm_output = ""
+        if stream:
+            async for chunk in chat_completion_res:
+                if chunk.choices:
+                    content = chunk.choices[0].delta.content
+                    if content:
+                        llm_output += content
+                        print(content, end="", flush=True)
+        else:
+            llm_output = chat_completion_res.choices[0].message.content
+            print(llm_output)
+        
+        print()
+
+        cleaned_output = llm_output.strip()
+        generated_code = ""
+        
+        if "```python" in cleaned_output:
+            start_index = cleaned_output.find("```python") + len("```python")
+            end_index = cleaned_output.rfind("```")
+            if end_index > start_index:
+                generated_code = cleaned_output[start_index:end_index].strip()
+        
+        if generated_code:
+            if "import numpy as np" in generated_code:
+                generated_code = generated_code.replace("import numpy as np", "").strip()
+            return generated_code
+        else:
+            raise ValueError(f"LLM 未能生成有效的 Python 代码块。原始输出:\n{llm_output}")
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"调用 LLM 失败: {e}"
+        )
+
+# --- 安全执行 LLM 生成代码的函数 (修改为抛出 ValueError) ---
+def _execute_llm_code_safely(code: str) -> trimesh.Trimesh:
+    """
+    安全地执行 LLM 生成的代码，并返回 trimesh.Trimesh 对象。
+    
+    此函数包含安全风险，仅用于演示。
+    在生产环境中，请使用沙盒环境。
+    """
+    restricted_globals = {
+        'trimesh': trimesh,
+        'np': np,
+        '__builtins__': {
+            'print': print,
+            'len': len,
+            'range': range,
+            'int': int,
+            'float': float,
+            'str': str,
+            'list': list,
+            'dict': dict,
+            'tuple': tuple,
+            'set': set,
+            'sum': sum,
+            'min': min,
+            'max': max,
+            'abs': abs,
+            'round': round,
+        }
+    }
+    
+    local_namespace = {}
+    
+    try:
+        exec(code, restricted_globals, local_namespace)
+        
+        if 'create_model_mesh' not in local_namespace:
+            raise ValueError("LLM 生成的代码中未找到 'create_model_mesh()' 函数。")
+            
+        mesh = local_namespace['create_model_mesh']()
+        
+        if not isinstance(mesh, trimesh.Trimesh):
+            raise TypeError("create_model_mesh() 函数未返回 trimesh.Trimesh 对象。")
+            
+        return mesh
+        
+    except Exception as e:
+        # 捕获所有执行时错误，并将其包装成 ValueError 抛出
+        # 这样调用者可以捕获并提取错误信息
+        raise ValueError(f"执行 LLM 生成的代码失败或代码有误: {e}") from e
+
+# --- 清理文件函数 (后台任务) ---
+def _cleanup_file(file_path: Path):
+    if file_path.exists():
+        os.remove(file_path)
+        print(f"清理了临时文件: {file_path}")
+
+# --- 后端接口 (增加重试逻辑) ---
+@router_text_to_3d .post(
+    "/generate_3d_model_from_text",
+    response_model=GenerationResponse,
+    summary="通过文本描述生成 3D 模型",
+    description="接收文本描述，使用 LLM 生成 trimesh 代码，然后执行代码并导出 3D 模型文件。"
+)
+async def generate_3d_model_from_text(
+    request: TextTo3DCodeRequest,
+    background_tasks: BackgroundTasks
+):
+    if not request.text_description.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="文本描述不能为空。"
+        )
+    
+    job_id = str(uuid.uuid4())
+    
+    max_retries = 3 # 最多尝试 3 次
+    current_error_message: Optional[str] = None
+    final_generated_code: Optional[str] = None
+    final_mesh: Optional[trimesh.Trimesh] = None
+
+    for attempt in range(max_retries):
+        try:
+            print(f"Job {job_id}: Attempt {attempt + 1}/{max_retries}")
+            
+            # 1. 调用 LLM 生成代码，如果之前有错误，则传入
+            generated_code = await _get_llm_generated_code(request.text_description, current_error_message)
+            final_generated_code = generated_code # 存储当前生成的代码，以便最终返回或调试
+
+            # 2. 安全执行 LLM 生成的代码
+            mesh = _execute_llm_code_safely(generated_code)
+            final_mesh = mesh # 存储成功生成的 mesh
+            print(f"Job {job_id}: Code execution successful on attempt {attempt + 1}")
+            break # 成功，跳出重试循环
+
+        except ValueError as e: # 捕获 _execute_llm_code_safely 抛出的 ValueError
+            current_error_message = str(e) # 提取详细错误信息
+            print(f"Job {job_id}: Code execution failed on attempt {attempt + 1} with error: {current_error_message}")
+            if attempt == max_retries - 1:
+                # 达到最大重试次数，仍然失败，抛出最终错误
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, # 400 表示用户输入或 LLM 生成的代码有问题
+                    detail=f"在 {max_retries} 次尝试后仍未能成功生成和执行代码。最终错误: {current_error_message}"
+                )
+            # 否则，继续下一次循环，LLM 会收到 current_error_message 进行修正
+        except HTTPException as e:
+            # 这通常是 LLM API 调用失败的错误，直接重新抛出
+            raise e
+        except Exception as e:
+            # 捕获其他任何意外错误
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"生成 3D 模型时发生未知错误: {e}"
+            )
+    
+    if final_mesh is None:
+        # 如果循环结束 final_mesh 仍然是 None，说明所有尝试都失败了
+        # (理论上应该在循环中通过 HTTPException 抛出，这里作为额外保障)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="未能成功生成 3D 模型，请检查描述或重试。"
+        )
+
+    # 3. 保存生成的 3D 模型 (使用最终成功的 mesh)
+    model_filename = f"{job_id}.{request.model_format.lower()}"
+    model_path = MODELS_DIR / model_filename
+    
+    if request.model_format.lower() == "glb":
+        try:
+            final_mesh.export(str(model_path), file_type='glb')
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"导出 GLB 模型失败，可能缺少 pygltflib 库: {e}"
+            )
+    else:
+        final_mesh.export(str(model_path), file_type=request.model_format.lower())
+
+    model_url = f"/models/{model_filename}"
+
+    return GenerationResponse(
+        job_id=job_id,
+        status="completed",
+        message="3D 模型已成功生成。",
+        model_url=model_url,
+        model_filename = model_filename,
+        generated_code=final_generated_code # 返回最终成功的代码
+    )
+

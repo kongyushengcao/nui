@@ -103,10 +103,10 @@ if __name__ == "__main__":
             print("文本文件上传示例失败。")
 
 
-        # print("\n--- 开始文本文件下载示例 ---")
+        print("\n--- 开始文本文件下载示例 ---")
         # 4. 下载文本文件
-        # if download_file_from_tos(client, test_bucket_name, text_object_key, local_download_text_file):
-        #     print("文本文件下载示例成功完成。")
+        if download_file_from_tos(client, test_bucket_name, text_object_key, local_download_text_file):
+            print("文本文件下载示例成功完成。")
 
 
     except TosClientError as e:

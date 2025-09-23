@@ -6,3 +6,8 @@ dotenv
 manifold3d
 scipy
 networkx
+fastapi
+openai
+numpy
+trimesh
+uvicorn
