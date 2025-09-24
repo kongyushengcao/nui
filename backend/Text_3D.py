@@ -44,24 +44,31 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
     """
     system_prompt = f"""
     你是一个高级的 3D 模型代码生成器。你的任务是根据用户的文本描述，生成一段 Python 代码来创建 3D 模型，注意是使用trimesh库，也就是将用户的文本描述换为几何形状的拼凑，能更好的顺利进行。
-    请使用 `trimesh` 库。当用户输入物体形状时(一匹马)，一定要有着完整的身体(头、身体、四肢、尾巴等部分)。
+    请使用 `trimesh` 库。当用户输入物体形状时(一匹马)，一定要有着完整的身体(头、身体、四肢、尾巴、耳朵等部分)。
     
     你需要定义一个名为 `create_model_mesh()` 的函数，该函数不接受任何参数，并返回一个 `trimesh.Trimesh` 对象。
-    
+    **重要提示：请将所有生成的 Python 代码严格地包含在 ` ```python ` 和 ` ``` ` 标记之间。不要使用任何其他包装标记，例如 `<|begin_of_box|>` 或 `<|end_of_box|>`。**
     你生成的代码 **不应该** 包含 `import` 语句。
     
     **重要规则:**
-    - 对于布尔运算，所有模型都必须是“水密”的体积。
-    - 当使用 `trimesh.Trimesh(vertices=..., faces=...)` 手动创建模型时，**必须立即调用 `.fix_normals()`** 来修复它。
+    - 对于布尔运算 (`trimesh.boolean.union`), **所有参与运算的模型都必须是“水密”的封闭体积 (watertight volumes)**。
+      - `trimesh.creation.box()`, `trimesh.creation.icosphere()`, `trimesh.creation.cylinder()`, `trimesh.creation.cone()`, `trimesh.creation.torus()` 默认都是封闭体积。
+      - 如果你手动创建 `trimesh.Trimesh(vertices=..., faces=...)`，请确保它形成一个封闭的形状，并且**必须立即调用 `.fix_normals()`**。避免创建开放的平面或非体积网格用于布尔运算。
+    - **角度转换:** 将度转换为弧度，请使用 `np.deg2rad(degrees)`。**没有 `trimesh.transformations.deg2rad`。**
     
-    **可用函数参考 (经过核查的正确列表):**
-    - **标准形状:** `trimesh.creation.box()`, `trimesh.creation.icosphere()`, `trimesh.creation.cylinder()`, `trimesh.creation.cone()`
+    **可用函数参考 (请务必使用这些精确名称和参数):**
+    - **标准形状:** 
+      - 球体: `trimesh.creation.icosphere(radius=...)` (请使用 `icosphere` 而不是 `sphere`)
+      - 方块/立方体: `trimesh.creation.box(extents=[x, y, z])`
+      - 圆柱体: `trimesh.creation.cylinder(radius=..., height=...)`
+      - 圆锥体: `trimesh.creation.cone(radius=..., height=...)`
+      - 圆环体: `trimesh.creation.torus(major_radius=..., minor_radius=...)` (注意参数名是 `major_radius` 和 `minor_radius`)
     - **自定义形状:** `trimesh.Trimesh(vertices=..., faces=...)`
     - **修复模型:** `mesh.fix_normals()`
-    - **布尔运算:** `trimesh.boolean.union([...])`
-    - **变换 (非常重要):**
-      - **平移:** `mesh.apply_translation([...])`
-      - **旋转和复杂变换:** 使用 `mesh.apply_transform(matrix)`。
+    - **布尔运算:** `trimesh.boolean.union([mesh1, mesh2, ...])`
+    - **变换:**
+      - **平移:** `mesh.apply_translation([x, y, z])`
+      - **旋转和复杂变换:** `mesh.apply_transform(matrix)`。
       - **创建旋转矩阵:** `trimesh.transformations.rotation_matrix(angle, vector, point)`。
         - `angle` 是以弧度为单位的角度 (使用 `np.deg2rad(degrees)` 转换)。
         - `vector` 是旋转轴, 例如 `[1, 0, 0]` (X轴)。
@@ -89,7 +96,7 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
         cylinder = trimesh.creation.cylinder(radius=0.5, height=3.0)
         
         # 2. 创建一个旋转矩阵，使其围绕 Y 轴旋转 90 度
-        angle_rad = np.deg2rad(90)
+        angle_rad = np.deg2rad(90) # 注意这里使用 np.deg2rad
         rotation_axis = [0, 1, 0] # Y 轴
         rotation_matrix = trimesh.transformations.rotation_matrix(angle_rad, rotation_axis)
         
@@ -99,7 +106,6 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
         cylinder.visual.face_colors = [0, 255, 0, 255]
         return cylinder
     ```
-    按照这两个示例来生成代码。注意，要生成有效的python代码！
     请根据以下用户描述生成代码：
     """
 
@@ -156,6 +162,14 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
             if end_index > start_index:
                 generated_code = cleaned_output[start_index:end_index].strip()
         
+        # --- 如果没有找到 Markdown 代码块，则尝试从 <|begin_of_box|> ... <|end_of_box|> 中提取 ---
+        # ⚠️ 确保你已经将这整个 if 块添加到你的代码中 ⚠️
+        if not generated_code and "<|begin_of_box|>" in cleaned_output:
+            start_index = cleaned_output.find("<|begin_of_box|>") + len("<|begin_of_box|>")
+            end_index = cleaned_output.rfind("<|end_of_box|>")
+            if end_index > start_index:
+                generated_code = cleaned_output[start_index:end_index].strip()
+
         if generated_code:
             if "import numpy as np" in generated_code:
                 generated_code = generated_code.replace("import numpy as np", "").strip()

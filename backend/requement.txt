@@ -11,3 +11,4 @@ openai
 numpy
 trimesh
 uvicorn
+python-multipart

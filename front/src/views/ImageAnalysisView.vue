@@ -8,7 +8,7 @@
         type="file"
         id="imageUpload"
         @change="handleFileChange"
-        accept="image/*" <!-- 限制只接受图片文件 -->
+        accept="image/*" 
         class="file-input"
       />
       <p v-if="selectedFile" class="selected-file-info">已选择文件: {{ selectedFile.name }}</p>
@@ -54,15 +54,14 @@
 
 <script setup>
 import { ref, defineEmits } from 'vue';
-import { analyzeImage } from '../api/modelService'; // 这个函数将需要更新
+import { analyzeImage } from '../api/modelService'; // 导入 API 服务
 
-// 移除了 pictureName ref
-const selectedFile = ref(null); // 新增：用于存储用户选择的文件对象
+const selectedFile = ref(null);
 const userPrompt = ref("请详细描述这张图片的主要内容，包括人物、物体、颜色等细节，说明出每个部分对应的简单几何模型，便于后续3D模型生成。模型使用简单几何物体（trimesh库），描述无需过多，避免复杂内容。");
 const maxTokens = ref(1500);
 const isLoading = ref(false);
 const errorMessage = ref('');
-const analysisResult = ref('');
+const analysisResult = ref(''); // 存储最终的分析描述
 
 const emits = defineEmits(['navigate', 'set-text-description-for-3d']);
 
@@ -91,22 +90,26 @@ const analyzeImageHandler = async () => {
   try {
     // 创建 FormData 对象来发送文件和其它数据
     const formData = new FormData();
-    formData.append('file', selectedFile.value); // 'file' 键名需要与后端接口接收文件的参数名一致
-    formData.append('user_prompt', userPrompt.value); // 其他参数也通过 FormData 传递
+    formData.append('file', selectedFile.value);
+    formData.append('user_prompt', userPrompt.value);
     formData.append('max_tokens', maxTokens.value);
 
-    // 调用更新后的 analyzeImage 函数
-    const result = await analyzeImage(formData);
-    analysisResult.value = result; // 假设后端直接返回描述文本
+    // 调用 API 服务
+    const responseData = await analyzeImage(formData); // 接收后端返回的完整 JSON 对象
+
+    // 从后端返回的 JSON 对象中提取实际的分析结果
+    if (responseData && responseData.image_analysis_result) {
+      analysisResult.value = responseData.image_analysis_result;
+    } else {
+      errorMessage.value = '后端返回的分析结果格式不正确。';
+      console.error('Unexpected backend response:', responseData);
+    }
   } catch (error) {
     console.error('Failed to analyze image:', error);
-    errorMessage.value = '图片分析失败，请检查后端服务或图片文件。';
-    // 更详细的错误处理，例如：
-    // if (error.response && error.response.data && error.response.data.detail) {
-    //   errorMessage.value = `图片分析失败: ${error.response.data.detail}`;
-    // } else {
-    //   errorMessage.value = '图片分析失败，请检查网络或后端服务。';
-    // }
+    // 尝试从 error.response.data.detail 中获取更详细的错误信息
+    errorMessage.value = error.response && error.response.data && error.response.data.detail
+                         ? `图片分析失败: ${error.response.data.detail}`
+                         : '图片分析失败，请检查网络或后端服务。';
   } finally {
     isLoading.value = false;
   }
@@ -115,12 +118,13 @@ const analyzeImageHandler = async () => {
 const useResultFor3D = () => {
   if (analysisResult.value) {
     emits('set-text-description-for-3d', analysisResult.value);
-    // emits('navigate', 'textTo3D'); // 切换到文本生成3D模型视图，App.vue 会处理
+    // emits('navigate', 'textTo3D'); // App.vue 会处理切换视图
   }
 };
 </script>
 
 <style scoped>
+/* 样式与之前版本保持一致 */
 .image-analysis-container {
   padding: 20px;
   max-width: 600px;
@@ -158,7 +162,7 @@ h2 {
 
 .file-input {
   width: 100%;
-  padding: 10px 0; /* 文件输入框的垂直内边距 */
+  padding: 10px 0;
   margin-bottom: 10px;
   border: 1px solid #ddd;
   border-radius: 4px;
@@ -184,7 +188,7 @@ h2 {
   font-size: 16px;
   transition: background-color 0.3s ease;
   margin-top: 10px;
-  margin-right: 10px; /* 按钮间距 */
+  margin-right: 10px;
 }
 
 .analyze-button:hover:not(:disabled),
@@ -203,7 +207,7 @@ h2 {
   background-color: #f9f9f9;
   border: 1px solid #eee;
   border-radius: 4px;
-  text-align: left; /* 文本左对齐 */
+  text-align: left;
 }
 
 .analysis-result h3 {
