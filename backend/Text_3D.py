@@ -4,7 +4,7 @@ import tempfile
 import shutil
 from pathlib import Path
 from typing import Optional
-
+from starlette.staticfiles import StaticFiles
 from fastapi import FastAPI, HTTPException, status, BackgroundTasks,APIRouter
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
@@ -99,7 +99,7 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
         cylinder.visual.face_colors = [0, 255, 0, 255]
         return cylinder
     ```
-    
+    按照这两个示例来生成代码。注意，要生成有效的python代码！
     请根据以下用户描述生成代码：
     """
 
@@ -235,8 +235,7 @@ def _cleanup_file(file_path: Path):
     description="接收文本描述，使用 LLM 生成 trimesh 代码，然后执行代码并导出 3D 模型文件。"
 )
 async def generate_3d_model_from_text(
-    request: TextTo3DCodeRequest,
-    background_tasks: BackgroundTasks
+    request: TextTo3DCodeRequest
 ):
     if not request.text_description.strip():
         raise HTTPException(
@@ -308,8 +307,8 @@ async def generate_3d_model_from_text(
     else:
         final_mesh.export(str(model_path), file_type=request.model_format.lower())
 
+    
     model_url = f"/models/{model_filename}"
-
     return GenerationResponse(
         job_id=job_id,
         status="completed",

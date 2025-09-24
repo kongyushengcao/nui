@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Query,APIRouter
+from fastapi import FastAPI, HTTPException, Query,APIRouter,File
 from fastapi.responses import JSONResponse
 from openai import OpenAI
 import base64
@@ -76,7 +76,7 @@ def call_glm_multimodal(
 # ---------------------- 定义请求体结构（可选，提升接口规范性） ----------------------
 class ImageAnalysisRequest(BaseModel):
     """图片分析接口的请求体结构"""
-    picture_name: str = Query(..., description="图片文件名（需放在 backend/picture 文件夹下）")
+    picture_file: str = File(..., description="要上传的图片文件")
     user_prompt: str | None = Query(
         default="请详细描述这张图片的主要内容，包括人物、物体、颜色等细节，说明出每个部分对应的简单几何模型，便于后续3D模型生成。模型使用简单几何物体（trimesh库），描述无需过多，避免复杂内容。",
         description="自定义分析指令（默认指令已适配trimesh 3D生成需求）"
@@ -95,6 +95,50 @@ async def image_analysis(request: ImageAnalysisRequest):
     - 输入：图片文件名（需放在 backend/picture 文件夹下）、可选自定义指令
     - 输出：图片文字描述、请求参数、状态
     """
+    # 1. 生成唯一文件名，用于临时存储和 TOS 对象键
+    file_extension = os.path.splitext(file.filename)[1]
+    unique_filename = f"{uuid.uuid4()}{file_extension}"
+    
+    # 2. 将前端上传的文件内容暂时保存到本地临时目录
+    temp_local_upload_path = os.path.join(TEMP_UPLOAD_DIR, unique_filename)
+    try:
+        # 使用 shutil.copyfileobj 更高效地处理文件流
+        with open(temp_local_upload_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        print(f"Uploaded file saved temporarily to: {temp_local_upload_path}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"保存上传的临时文件失败: {e}")
+
+    # 3. 将临时文件上传到 TOS
+    tos_object_key = f"uploaded_images/{unique_filename}" # 在 TOS 中使用子文件夹组织
+    upload_success = upload_file_to_tos(tos_client, TOS_BUCKET_NAME, tos_object_key, temp_local_upload_path)
+    
+    # 立即清理本地临时上传文件，无论上传到 TOS 是否成功
+    try:
+        os.remove(temp_local_upload_path)
+        print(f"清理了临时上传文件: {temp_local_upload_path}")
+    except OSError as e:
+        print(f"清理临时上传文件 {temp_local_upload_path} 时出错: {e}")
+
+    if not upload_success:
+        raise HTTPException(status_code=500, detail="图片上传到 TOS 失败。")
+
+    # 4. 从 TOS 下载文件到 LOCAL_PICTURE_DIR
+    # 此时，文件将以 `unique_filename` 的名字保存在 `LOCAL_PICTURE_DIR` 中
+    local_download_path = os.path.join(LOCAL_PICTURE_DIR, unique_filename)
+    download_success = download_file_from_tos(tos_client, TOS_BUCKET_NAME, tos_object_key, local_download_path)
+
+    if not download_success:
+        # 在实际应用中，如果下载失败，您可能还需要考虑从 TOS 删除之前上传的对象
+        raise HTTPException(status_code=500, detail="从 TOS 下载图片到本地存储失败。")
+
+    # 5. 构造 ImageAnalysisRequest 对象，以供“不变的后端核心逻辑”使用
+    # 这里的 `picture_name` 就是我们从 TOS 下载到本地的文件的唯一名称
+    request_for_core_logic = ImageAnalysisRequest(
+        picture_name=unique_filename, # 这是您的分析逻辑期望的文件名
+        user_prompt=user_prompt,
+        max_tokens=max_tokens
+    )
     try:
         # 1. 拼接图片路径（固定图片文件夹为 backend/picture，可根据你的项目结构修改）
         PICTURE_DIR = os.path.join(os.path.dirname(__file__), "picture")  # 绝对路径，避免相对路径混乱
