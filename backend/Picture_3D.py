@@ -109,7 +109,7 @@ class ImageAnalysisRequest(BaseModel):
     """图片分析接口的请求体结构"""
     picture_name: str = File(..., description="要上传的图片文件")
     user_prompt: str | None = Query(
-        default="请详细描述这张图片的主要内容，包括人物、物体、颜色等细节，说明出每个部分对应的简单几何模型，便于后续3D模型生成。模型使用简单几何物体（trimesh库），描述无需过多，避免复杂内容。",
+        default="请详细描述这张图片的主要内容，包括人物、物体、颜色等细节，说明出每个部分对应的简单几何模型，便于后续3D模型生成。模型使用简单几何物体（trimesh库），描述无需过多，避免复杂内容。注意***不要出现这两个`<|begin_of_box|>`、`<|end_of_box|>`标志。",
         description="自定义分析指令（默认指令已适配trimesh 3D生成需求）"
     )
     max_tokens: int = Query(default=1500, ge=500, le=3000, description="模型最大生成tokens数（500-3000）")

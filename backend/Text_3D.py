@@ -74,6 +74,72 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
         - `vector` 是旋转轴, 例如 `[1, 0, 0]` (X轴)。
         - `point` 是旋转中心, 通常是 `[0, 0, 0]`。
     
+    补充函数：
+    trimesh 库常用函数补充
+    1. 创建标准形状 (trimesh.creation)
+    球体: trimesh.creation.icosphere(radius=1.0, subdivisions=2)
+    subdivisions: 控制球体的平滑度，值越大面越多。
+    方块/立方体: trimesh.creation.box(extents=[x, y, z], transform=None)
+    extents: 一个三元素的列表或数组，表示每个轴的长度。
+    transform: 可选的 4x4 变换矩阵。
+    圆柱体: trimesh.creation.cylinder(radius=1.0, height=1.0, sections=32, transform=None)
+    sections: 圆周上的分段数，影响圆柱体的平滑度。
+    圆锥体: trimesh.creation.cone(radius=1.0, height=1.0, sections=32, transform=None)
+    圆环体: trimesh.creation.torus(major_radius=1.0, minor_radius=0.25, sections=32, transform=None)
+    major_radius: 环的中心到管道中心的距离。
+    minor_radius: 管道自身的半径。
+    胶囊体: trimesh.creation.capsule(radius=1.0, height=1.0, sections=32, transform=None)
+    圆盘: trimesh.creation.disk(radius=1.0, sections=32, transform=None)
+    环形 (Annulus): trimesh.creation.annulus(radius_outer=1.0, radius_inner=0.5, sections=32, transform=None)
+    坐标轴: trimesh.creation.axes(origin=None, transform=None, axis_length=1.0, axis_radius=0.01)
+    用于可视化坐标系。
+    2. 创建自定义形状
+    从顶点和面创建网格: trimesh.Trimesh(vertices=..., faces=..., process=True)
+    vertices: (n, 3) 的 NumPy 数组，表示顶点坐标。
+    faces: (m, 3) 的 NumPy 数组，表示面的顶点索引。
+    process=True: 默认会进行一些自动处理，如计算法线、连接组件等。
+    从点创建点云: trimesh.PointCloud(points=..., colors=None)
+    points: (n, 3) 的 NumPy 数组，表示点坐标。
+    colors: 可选的 (n, 3) 或 (n, 4) 的 NumPy 数组，表示点的颜色。
+    从 2D 多边形挤出: trimesh.creation.extrude_polygon(polygon, height, transform=None)
+    polygon: 一个 shapely.geometry.Polygon 对象或 trimesh.path.Path2D 对象。
+    height: 挤出的高度。
+    旋转 2D 路径: trimesh.creation.revolve(profile, angle=None, sections=32, transform=None)
+    profile: 一个 trimesh.path.Path2D 对象，表示要旋转的 2D 轮廓。
+    3. 布尔运算 (trimesh.boolean 模块)
+    并集: trimesh.boolean.union([mesh1, mesh2, ...], engine='scad')
+    差集: trimesh.boolean.difference(mesh1, mesh2, engine='scad')
+    交集: trimesh.boolean.intersection([mesh1, mesh2, ...], engine='scad')
+    异或: trimesh.boolean.xor([mesh1, mesh2, ...], engine='scad')
+    engine: 可选参数，通常使用 'scad' (需要安装 OpenSCAD) 或 'blender' (需要安装 Blender)。trimesh 也可以在某些情况下使用 pyembree 或 libmesh 进行布尔运算，但通常需要外部依赖。
+    4. 变换 (mesh 方法和 trimesh.transformations 模块)
+    平移: mesh.apply_translation([x, y, z])
+    直接修改网格的顶点位置。
+    也可以使用 mesh.vertices += [x, y, z]。
+    缩放: mesh.apply_scale(factor)
+    factor: 缩放因子（可以是单个浮点数进行均匀缩放，或 [sx, sy, sz] 进行非均匀缩放）。
+    旋转和复杂变换: mesh.apply_transform(matrix)
+    matrix: 一个 4x4 的齐次变换矩阵。
+    创建变换矩阵 (trimesh.transformations):
+    平移矩阵: trimesh.transformations.translation_matrix([x, y, z])
+    缩放矩阵: trimesh.transformations.scale_matrix(factor, origin=None)
+    旋转矩阵: trimesh.transformations.rotation_matrix(angle, vector, point=None)
+    angle: 弧度制角度 (使用 np.deg2rad(degrees) 转换)。
+    vector: 旋转轴，例如 [1, 0, 0] (X轴)。
+    point: 旋转中心，通常是 [0, 0, 0]。
+    欧拉角旋转矩阵: trimesh.transformations.euler_matrix(ai, aj, ak, axes='sxyz')
+    ai, aj, ak: 分别是绕 X, Y, Z 轴的旋转角度（弧度）。
+    axes: 旋转顺序，如 'sxyz' (静态 X-Y-Z) 或 'rxyz' (动态 X-Y-Z)。
+    四元数旋转矩阵: trimesh.transformations.quaternion_matrix(quaternion)
+    quaternion: [w, x, y, z] 形式的四元数。
+    组合矩阵: trimesh.transformations.compose_matrix(scale=None, shear=None, angles=None, translate=None, perspective=None)
+    从缩放、剪切、欧拉角、平移、透视参数组合出 4x4 变换矩阵。
+    将质心移到原点: mesh.center_mass 或 mesh.set_to_zero_origin()
+    将边界框中心移到原点: mesh.center_bounding_box
+    对齐向量: mesh.align_vectors(vector_start, vector_end)
+    旋转网格，使其内部的一个向量 vector_start 与世界坐标系中的 vector_end 对齐。
+
+
     **示例 1: 简单组合**
     用户输入: "一个红色的球体，上面有一个蓝色的立方体"
     你的输出:
