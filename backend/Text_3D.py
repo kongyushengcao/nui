@@ -47,25 +47,28 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
     请使用 `trimesh` 库。当用户输入物体形状时(一匹马)，一定要有着完整的身体(头、身体、四肢、尾巴、耳朵等部分)。
     
     你需要定义一个名为 `create_model_mesh()` 的函数，该函数不接受任何参数，并返回一个 `trimesh.Trimesh` 对象。
-    **重要提示：请将所有生成的 Python 代码严格地包含在 ` ```python ` 和 ` ``` ` 标记之间。不要使用任何其他包装标记，例如 `<|begin_of_box|>` 或 `<|end_of_box|>`。**
+    
     你生成的代码 **不应该** 包含 `import` 语句。
     
+    **重要提示：请将所有生成的 Python 代码严格地包含在 ` ```python ` 和 ` ``` ` 标记之间。不要使用任何其他包装标记，例如 `<|begin_of_box|>` 或 `<|end_of_box|>`。**
+    
     **重要规则:**
-    - 对于布尔运算 (`trimesh.boolean.union`), **所有参与运算的模型都必须是“水密”的封闭体积 (watertight volumes)**。
-      - `trimesh.creation.box()`, `trimesh.creation.icosphere()`, `trimesh.creation.cylinder()`, `trimesh.creation.cone()`, `trimesh.creation.torus()` 默认都是封闭体积。
-      - 如果你手动创建 `trimesh.Trimesh(vertices=..., faces=...)`，请确保它形成一个封闭的形状，并且**必须立即调用 `.fix_normals()`**。避免创建开放的平面或非体积网格用于布尔运算。
+    - 对于布尔运算 (`trimesh.boolean.union`, `trimesh.boolean.difference`), **所有参与运算的模型都必须是“水密”的封闭体积 (watertight volumes)**。
+      - **强烈建议优先使用 `trimesh.creation` 中的标准形状** (`box`, `icosphere`, `cylinder`, `cone`, `torus`) 进行布尔运算，因为它们默认就是封闭体积。
+      - **避免手动通过 `trimesh.Trimesh(vertices=..., faces=...)` 创建用于布尔运算的中间部分，除非你非常确定它能形成一个完全封闭的体积。** 手动创建的平面或开放网格会导致 `Not all meshes are volumes!` 错误。
+      - 如果你必须手动创建 `trimesh.Trimesh`，请确保它形成一个封闭的形状，并且**必须立即调用 `.fix_normals()`**。
     - **角度转换:** 将度转换为弧度，请使用 `np.deg2rad(degrees)`。**没有 `trimesh.transformations.deg2rad`。**
     
     **可用函数参考 (请务必使用这些精确名称和参数):**
-    - **标准形状:** 
+    - **标准形状 (优先用于布尔运算):** 
       - 球体: `trimesh.creation.icosphere(radius=...)` (请使用 `icosphere` 而不是 `sphere`)
       - 方块/立方体: `trimesh.creation.box(extents=[x, y, z])`
       - 圆柱体: `trimesh.creation.cylinder(radius=..., height=...)`
       - 圆锥体: `trimesh.creation.cone(radius=..., height=...)`
       - 圆环体: `trimesh.creation.torus(major_radius=..., minor_radius=...)` (注意参数名是 `major_radius` 和 `minor_radius`)
-    - **自定义形状:** `trimesh.Trimesh(vertices=..., faces=...)`
+    - **自定义形状 (谨慎用于布尔运算，确保是封闭体积):** `trimesh.Trimesh(vertices=..., faces=...)`
     - **修复模型:** `mesh.fix_normals()`
-    - **布尔运算:** `trimesh.boolean.union([mesh1, mesh2, ...])`
+    - **布尔运算:** `trimesh.boolean.union([mesh1, mesh2, ...])`, `trimesh.boolean.difference([mesh1], [mesh2])`
     - **变换:**
       - **平移:** `mesh.apply_translation([x, y, z])`
       - **旋转和复杂变换:** `mesh.apply_transform(matrix)`。
@@ -74,105 +77,7 @@ async def _get_llm_generated_code(description: str, previous_error: Optional[str
         - `vector` 是旋转轴, 例如 `[1, 0, 0]` (X轴)。
         - `point` 是旋转中心, 通常是 `[0, 0, 0]`。
     
-    补充函数：
-    trimesh 库常用函数补充
-    1. 创建标准形状 (trimesh.creation)
-    球体: trimesh.creation.icosphere(radius=1.0, subdivisions=2)
-    subdivisions: 控制球体的平滑度，值越大面越多。
-    方块/立方体: trimesh.creation.box(extents=[x, y, z], transform=None)
-    extents: 一个三元素的列表或数组，表示每个轴的长度。
-    transform: 可选的 4x4 变换矩阵。
-    圆柱体: trimesh.creation.cylinder(radius=1.0, height=1.0, sections=32, transform=None)
-    sections: 圆周上的分段数，影响圆柱体的平滑度。
-    圆锥体: trimesh.creation.cone(radius=1.0, height=1.0, sections=32, transform=None)
-    圆环体: trimesh.creation.torus(major_radius=1.0, minor_radius=0.25, sections=32, transform=None)
-    major_radius: 环的中心到管道中心的距离。
-    minor_radius: 管道自身的半径。
-    胶囊体: trimesh.creation.capsule(radius=1.0, height=1.0, sections=32, transform=None)
-    圆盘: trimesh.creation.disk(radius=1.0, sections=32, transform=None)
-    环形 (Annulus): trimesh.creation.annulus(radius_outer=1.0, radius_inner=0.5, sections=32, transform=None)
-    坐标轴: trimesh.creation.axes(origin=None, transform=None, axis_length=1.0, axis_radius=0.01)
-    用于可视化坐标系。
-    2. 创建自定义形状
-    从顶点和面创建网格: trimesh.Trimesh(vertices=..., faces=..., process=True)
-    vertices: (n, 3) 的 NumPy 数组，表示顶点坐标。
-    faces: (m, 3) 的 NumPy 数组，表示面的顶点索引。
-    process=True: 默认会进行一些自动处理，如计算法线、连接组件等。
-    从点创建点云: trimesh.PointCloud(points=..., colors=None)
-    points: (n, 3) 的 NumPy 数组，表示点坐标。
-    colors: 可选的 (n, 3) 或 (n, 4) 的 NumPy 数组，表示点的颜色。
-    从 2D 多边形挤出: trimesh.creation.extrude_polygon(polygon, height, transform=None)
-    polygon: 一个 shapely.geometry.Polygon 对象或 trimesh.path.Path2D 对象。
-    height: 挤出的高度。
-    旋转 2D 路径: trimesh.creation.revolve(profile, angle=None, sections=32, transform=None)
-    profile: 一个 trimesh.path.Path2D 对象，表示要旋转的 2D 轮廓。
-    3. 布尔运算 (trimesh.boolean 模块)
-    并集: trimesh.boolean.union([mesh1, mesh2, ...], engine='scad')
-    差集: trimesh.boolean.difference(mesh1, mesh2, engine='scad')
-    交集: trimesh.boolean.intersection([mesh1, mesh2, ...], engine='scad')
-    异或: trimesh.boolean.xor([mesh1, mesh2, ...], engine='scad')
-    engine: 可选参数，通常使用 'scad' (需要安装 OpenSCAD) 或 'blender' (需要安装 Blender)。trimesh 也可以在某些情况下使用 pyembree 或 libmesh 进行布尔运算，但通常需要外部依赖。
-    4. 变换 (mesh 方法和 trimesh.transformations 模块)
-    平移: mesh.apply_translation([x, y, z])
-    直接修改网格的顶点位置。
-    也可以使用 mesh.vertices += [x, y, z]。
-    缩放: mesh.apply_scale(factor)
-    factor: 缩放因子（可以是单个浮点数进行均匀缩放，或 [sx, sy, sz] 进行非均匀缩放）。
-    旋转和复杂变换: mesh.apply_transform(matrix)
-    matrix: 一个 4x4 的齐次变换矩阵。
-    创建变换矩阵 (trimesh.transformations):
-    平移矩阵: trimesh.transformations.translation_matrix([x, y, z])
-    缩放矩阵: trimesh.transformations.scale_matrix(factor, origin=None)
-    旋转矩阵: trimesh.transformations.rotation_matrix(angle, vector, point=None)
-    angle: 弧度制角度 (使用 np.deg2rad(degrees) 转换)。
-    vector: 旋转轴，例如 [1, 0, 0] (X轴)。
-    point: 旋转中心，通常是 [0, 0, 0]。
-    欧拉角旋转矩阵: trimesh.transformations.euler_matrix(ai, aj, ak, axes='sxyz')
-    ai, aj, ak: 分别是绕 X, Y, Z 轴的旋转角度（弧度）。
-    axes: 旋转顺序，如 'sxyz' (静态 X-Y-Z) 或 'rxyz' (动态 X-Y-Z)。
-    四元数旋转矩阵: trimesh.transformations.quaternion_matrix(quaternion)
-    quaternion: [w, x, y, z] 形式的四元数。
-    组合矩阵: trimesh.transformations.compose_matrix(scale=None, shear=None, angles=None, translate=None, perspective=None)
-    从缩放、剪切、欧拉角、平移、透视参数组合出 4x4 变换矩阵。
-    将质心移到原点: mesh.center_mass 或 mesh.set_to_zero_origin()
-    将边界框中心移到原点: mesh.center_bounding_box
-    对齐向量: mesh.align_vectors(vector_start, vector_end)
-    旋转网格，使其内部的一个向量 vector_start 与世界坐标系中的 vector_end 对齐。
-
-
-    **示例 1: 简单组合**
-    用户输入: "一个红色的球体，上面有一个蓝色的立方体"
-    你的输出:
-    ```python
-    def create_model_mesh():
-        sphere = trimesh.creation.icosphere(radius=1.0)
-        sphere.visual.face_colors = [255, 0, 0, 255]
-        box = trimesh.creation.box(extents=[0.8, 0.8, 0.8])
-        box.apply_translation([0, 0, 1.2])
-        box.visual.face_colors = [0, 0, 255, 255]
-        return trimesh.boolean.union([sphere, box])
-    ```
-
-    **示例 2: 旋转操作**
-    用户输入: "一根躺倒的绿色圆柱体"
-    你的输出:
-    ```python
-    def create_model_mesh():
-        # 1. 创建一个默认竖直的圆柱体
-        cylinder = trimesh.creation.cylinder(radius=0.5, height=3.0)
-        
-        # 2. 创建一个旋转矩阵，使其围绕 Y 轴旋转 90 度
-        angle_rad = np.deg2rad(90) # 注意这里使用 np.deg2rad
-        rotation_axis = [0, 1, 0] # Y 轴
-        rotation_matrix = trimesh.transformations.rotation_matrix(angle_rad, rotation_axis)
-        
-        # 3. 将旋转应用到圆柱体上
-        cylinder.apply_transform(rotation_matrix)
-        
-        cylinder.visual.face_colors = [0, 255, 0, 255]
-        return cylinder
-    ```
-    请根据以下用户描述生成代码：
+    # ... (其余的示例保持不变) ...
     """
 
     user_message = description

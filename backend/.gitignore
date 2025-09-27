@@ -1,4 +1,4 @@
 # 忽略环境变量文件
 .env
 picture
-_pycache_
+__pycache__
